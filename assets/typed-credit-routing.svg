@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 600" role="img" aria-labelledby="title desc">
+  <title id="title">Typed feedback routed to function-call token spans</title>
+  <desc id="desc">Schema, execution, state-transition, visual, and efficiency feedback channels are routed to reasoning, tool-name, and argument token spans of a function-call action.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10z" fill="#8290a8"/></marker>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="7" stdDeviation="9" flood-color="#18243d" flood-opacity=".08"/></filter>
+  </defs>
+  <rect width="1400" height="600" rx="28" fill="#f8faff"/>
+  <text x="60" y="58" font-family="Inter,Arial" font-size="28" font-weight="800" fill="#111827">Typed action credit: feedback is not one undifferentiated blob</text>
+  <text x="60" y="88" font-family="Inter,Arial" font-size="15" fill="#626d7f">Paper-level extension: route each feedback channel to the token span it can causally supervise.</text>
+
+  <!-- feedback channels -->
+  <g filter="url(#shadow)">
+    <rect x="60" y="130" width="260" height="62" rx="16" fill="#fff" stroke="#dce3ef"/>
+    <circle cx="88" cy="161" r="9" fill="#d94b61"/><text x="108" y="168" font-family="Inter,Arial" font-size="17" font-weight="700" fill="#2a3345">Schema feedback</text>
+    <rect x="60" y="212" width="260" height="62" rx="16" fill="#fff" stroke="#dce3ef"/>
+    <circle cx="88" cy="243" r="9" fill="#e18b2d"/><text x="108" y="250" font-family="Inter,Arial" font-size="17" font-weight="700" fill="#2a3345">Execution feedback</text>
+    <rect x="60" y="294" width="260" height="62" rx="16" fill="#fff" stroke="#dce3ef"/>
+    <circle cx="88" cy="325" r="9" fill="#16825d"/><text x="108" y="332" font-family="Inter,Arial" font-size="17" font-weight="700" fill="#2a3345">State-transition feedback</text>
+    <rect x="60" y="376" width="260" height="62" rx="16" fill="#fff" stroke="#dce3ef"/>
+    <circle cx="88" cy="407" r="9" fill="#315efb"/><text x="108" y="414" font-family="Inter,Arial" font-size="17" font-weight="700" fill="#2a3345">Visual feedback</text>
+    <rect x="60" y="458" width="260" height="62" rx="16" fill="#fff" stroke="#dce3ef"/>
+    <circle cx="88" cy="489" r="9" fill="#7555d9"/><text x="108" y="496" font-family="Inter,Arial" font-size="17" font-weight="700" fill="#2a3345">Efficiency feedback</text>
+  </g>
+
+  <!-- action -->
+  <g filter="url(#shadow)">
+    <rect x="470" y="135" width="870" height="385" rx="24" fill="#fff" stroke="#dce3ef"/>
+    <text x="500" y="175" font-family="Inter,Arial" font-size="20" font-weight="800" fill="#111827">Original assistant action aₜ</text>
+    <rect x="500" y="205" width="810" height="66" rx="15" fill="#f3f0ff" stroke="#d9d0ff"/>
+    <text x="524" y="231" font-family="Inter,Arial" font-size="14" font-weight="800" fill="#6347c1">REASONING / DECISION SPAN</text>
+    <text x="524" y="254" font-family="ui-monospace,monospace" font-size="15" fill="#3f4660">“I should edit the hero now rather than inspect again.”</text>
+
+    <rect x="500" y="291" width="260" height="90" rx="15" fill="#eef3ff" stroke="#cdd8ff"/>
+    <text x="524" y="319" font-family="Inter,Arial" font-size="14" font-weight="800" fill="#2448ce">TOOL-NAME SPAN</text>
+    <text x="524" y="351" font-family="ui-monospace,monospace" font-size="18" fill="#1d2e65">update_project</text>
+
+    <rect x="780" y="291" width="530" height="190" rx="15" fill="#f0faf6" stroke="#c8e8d9"/>
+    <text x="804" y="319" font-family="Inter,Arial" font-size="14" font-weight="800" fill="#0c7250">ARGUMENT / PAYLOAD SPANS</text>
+    <text x="804" y="350" font-family="ui-monospace,monospace" font-size="15" fill="#274c3f">{</text>
+    <text x="830" y="376" font-family="ui-monospace,monospace" font-size="15" fill="#274c3f">"nodeId": "hero",</text>
+    <text x="830" y="402" font-family="ui-monospace,monospace" font-size="15" fill="#274c3f">"paddingTop": 8,</text>
+    <text x="830" y="428" font-family="ui-monospace,monospace" font-size="15" fill="#274c3f">"paddingBottom": 8</text>
+    <text x="804" y="454" font-family="ui-monospace,monospace" font-size="15" fill="#274c3f">}</text>
+  </g>
+
+  <!-- arrows -->
+  <path d="M320 161 C390 161,420 315,500 330" fill="none" stroke="#d94b61" stroke-width="3" marker-end="url(#arrow)"/>
+  <path d="M320 243 C430 243,460 335,780 350" fill="none" stroke="#e18b2d" stroke-width="3" marker-end="url(#arrow)"/>
+  <path d="M320 325 C470 325,520 390,780 402" fill="none" stroke="#16825d" stroke-width="3" marker-end="url(#arrow)"/>
+  <path d="M320 407 C470 407,580 435,780 430" fill="none" stroke="#315efb" stroke-width="3" marker-end="url(#arrow)"/>
+  <path d="M320 489 C430 489,430 240,500 236" fill="none" stroke="#7555d9" stroke-width="3" marker-end="url(#arrow)"/>
+
+  <rect x="470" y="545" width="870" height="34" rx="17" fill="#eaf0ff"/>
+  <text x="905" y="568" text-anchor="middle" font-family="Inter,Arial" font-size="15" font-weight="700" fill="#2448ce">Per-token weight wₜ,ₖ = Σc relevanceₜ,c × span-maskₜ,ₖ(c)</text>
+</svg>

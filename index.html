@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Call-SDPO: action-aligned self-distillation for multimodal function-calling agents." />
+  <meta name="theme-color" content="#f6f8fc" />
+  <title>Call-SDPO — Research Proposal</title>
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <nav>
+    <div class="container nav-inner">
+      <a class="brand" href="#top"><span class="brand-mark">C</span>Call-SDPO</a>
+      <div class="nav-links">
+        <a href="#task">Task</a>
+        <a href="#problem">Problem</a>
+        <a href="#method">Method</a>
+        <a href="#evidence">Evidence</a>
+        <a href="#implementation">Implementation</a>
+        <a href="#experiments">Experiments</a>
+        <a class="nav-action" href="#recommendation">Recommendation</a>
+      </div>
+    </div>
+  </nav>
+
+  <header id="top">
+    <div class="container hero">
+      <div>
+        <div class="eyebrow">Research proposal · multimodal agent post-training</div>
+        <h1>Call-SDPO</h1>
+        <p class="hero-subtitle">Typed, action-aligned self-distillation for multimodal function-calling agents.</p>
+        <div class="hero-actions">
+          <a class="button primary" href="#method">See the method</a>
+          <a class="button" href="https://github.com/Abecid/contour/pull/1">Prototype PR</a>
+          <a class="button" href="#experiments">Experiment plan</a>
+        </div>
+        <div class="hero-proof">
+          <strong>Core insight.</strong> A function call already exposes a causal interface between tokens and consequences: tool choice, arguments, execution result, environment transition, and rendered outcome. Train the original call with the feedback that actually belongs to it—rather than one scalar reward, one global critique, or a second full retry trajectory.
+        </div>
+      </div>
+
+      <div class="hero-visual" aria-label="Call-SDPO method summary">
+        <div class="hero-panel">
+          <div class="hero-panel-header">
+            <div class="hero-panel-title">One trajectory, aligned feedback</div>
+            <div class="status-chip">proposal + prototype</div>
+          </div>
+          <div class="mini-flow">
+            <div class="mini-node"><b>Original action</b><span><span class="mono">aₜ ~ πθ(·|xₜ)</span><br/>Exact on-policy function-call tokens</span></div>
+            <div class="mini-arrow">→</div>
+            <div class="mini-node"><b>Action outcome</b><span>Tool result, verifier, state change, visual diagnosis</span></div>
+            <div class="mini-node"><b>Student</b><span>Scores <span class="mono">aₜ</span> from original context</span></div>
+            <div class="mini-arrow">⇄</div>
+            <div class="mini-node"><b>Self-teacher</b><span>Scores the same <span class="mono">aₜ</span> with privileged feedback</span></div>
+          </div>
+          <div class="hero-metric-grid">
+            <div class="hero-metric"><strong>1×</strong><span>environment trajectory</span></div>
+            <div class="hero-metric"><strong>1×</strong><span>terminal VLM judgment</span></div>
+            <div class="hero-metric"><strong>0×</strong><span>inference overhead</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section id="summary">
+      <div class="container section-grid">
+        <div class="section-label">Executive summary</div>
+        <div>
+          <h2>The proposal in four lines</h2>
+          <div class="grid-4">
+            <div class="card flat"><div class="kicker red">Task</div><h3>Long tool trajectories</h3><p>A Framer agent uses inspection, mutation, review, and image tools across many assistant turns to satisfy one or two user requests.</p></div>
+            <div class="card flat"><div class="kicker amber">Bottleneck</div><h3>Weak local credit</h3><p>Final reward and final visual critique do not identify which function call, argument, or decision caused success or failure.</p></div>
+            <div class="card flat"><div class="kicker blue">Method</div><h3>Action-aligned SDPO</h3><p>Re-score selected original actions under feedback specific to their tool outcome and multimodal consequence.</p></div>
+            <div class="card flat"><div class="kicker green">Expected gain</div><h3>Better quality per cost</h3><p>Remove the second browser trajectory and judge call while preserving dense token-level supervision.</p></div>
+          </div>
+          <div class="thesis">The paper claim is not merely “multi-turn SDPO.” It is: <strong>typed feedback should be aligned to the function-call action and token span it causally supervises.</strong></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="task">
+      <div class="container section-grid">
+        <div class="section-label">Task definition</div>
+        <div>
+          <h2>What the Contour agent actually does</h2>
+          <p class="lede">The current system is a stateful, multimodal function-calling agent—not a sequence of ordinary chat answers.</p>
+
+          <div class="grid-2" style="margin-top:22px">
+            <div class="card">
+              <div class="kicker blue">Environment</div>
+              <h3>Framer project editing</h3>
+              <ul>
+                <li>Inspect project state with <code>read_project</code>.</li>
+                <li>Use search, image, script, and helper tools.</li>
+                <li>Mutate the project with <code>update_project</code>.</li>
+                <li>Verify with <code>review_changes</code>.</li>
+                <li>Receive structured tool results and verifier metadata.</li>
+                <li>Receive a final screenshot-aware VLM judgment.</li>
+              </ul>
+            </div>
+            <div class="card">
+              <div class="kicker purple">Trajectory</div>
+              <h3>One user goal, many decisions</h3>
+              <p>The production configuration permits up to eight assistant turns and two sequential user requests. Older experiments allowed up to fifty tool turns from one user request.</p>
+              <div class="code-block">user request
+  → read_project
+  → read_project
+  → update_project
+  → tool result / verifier
+  → review_changes
+  → possible repair
+  → final screenshot + judge</div>
+            </div>
+          </div>
+
+          <div class="callout">
+            <strong>Formal state.</strong> At turn <em>t</em>, <em>x</em><sub>t</sub> contains the active user request, persistent constraints, current project state, previous tool observations, and available function schema. The assistant response <em>a</em><sub>t</sub> is usually a reasoning segment plus a typed function call.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="problem">
+      <div class="container section-grid">
+        <div class="section-label">Problem definition</div>
+        <div>
+          <h2>Naive feedback is misaligned with the actual decisions</h2>
+          <p class="lede">The final website may be poor because one mutation used bad arguments, because the agent chose the wrong tool, or because it wasted half the trajectory inspecting. One terminal score cannot distinguish these cases.</p>
+
+          <div class="grid-3" style="margin-top:22px">
+            <div class="card problem-card red"><div class="kicker red">Credit mismatch</div><h3>One critique, many calls</h3><p>Attaching the same final feedback to every call teaches useful reads, invalid updates, and redundant loops as though they were equally responsible.</p></div>
+            <div class="card problem-card amber"><div class="kicker amber">Current cost</div><h3>Two full trajectories</h3><p>The current branch generates an unconditioned attempt, judges it, generates a feedback-conditioned retry on a fresh clone, then judges the retry.</p></div>
+            <div class="card problem-card purple"><div class="kicker purple">Distribution shift</div><h3>Retry-state supervision</h3><p>The current trainer distills actions sampled on the retry trajectory, not the original on-policy states where the model initially failed.</p></div>
+          </div>
+
+          <div class="figure">
+            <img src="assets/current-vs-call-sdpo.svg" alt="Current retry distillation versus Call-SDPO" />
+            <div class="figure-caption"><strong>Figure 1.</strong> The current baseline is a valid trajectory-refinement method, but it pays for a second environment rollout. Call-SDPO keeps the original action sequence and uses one action-local feedback packet per selected call.</div>
+          </div>
+
+          <div class="callout warning">
+            <strong>Important distinction.</strong> The current Baseten method is not standard same-action SDPO. It samples a fresh feedback-conditioned retry and distills the retry actions. Call-SDPO returns to the original SDPO structure: student and teacher score the same original action tokens.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="method">
+      <div class="container section-grid">
+        <div class="section-label">Method</div>
+        <div>
+          <h2>Call-SDPO: align rich feedback to the original function call</h2>
+          <p class="lede">The method has four components: preserve the original action, build an action-specific feedback packet, select high-information calls, and distill the feedback-conditioned teacher distribution into the student.</p>
+
+          <div class="switcher" role="tablist" aria-label="Method view">
+            <button class="active" data-method="overview">Pipeline</button>
+            <button data-method="formal">Formulation</button>
+            <button data-method="typed">Typed token credit</button>
+          </div>
+
+          <div id="method-overview" class="method-panel active">
+            <div class="pipeline-cards">
+              <div class="pipeline-card"><div class="step-num">1</div><h4>Collect one rollout</h4><p>Run the current policy in the live tool environment and retain exact prompt/action tokens.</p></div>
+              <div class="pipeline-card"><div class="step-num">2</div><h4>Record local outcomes</h4><p>Attach tool result, execution status, verifier output, and state change to each call.</p></div>
+              <div class="pipeline-card"><div class="step-num">3</div><h4>Diagnose visual effects</h4><p>One final screenshot-aware judge identifies a sparse set of critical assistant turns.</p></div>
+              <div class="pipeline-card"><div class="step-num">4</div><h4>Select before scoring</h4><p>Keep failures, mutations, reviews, and judge-marked calls; skip neutral turns.</p></div>
+              <div class="pipeline-card"><div class="step-num">5</div><h4>Same-action distillation</h4><p>Student and teacher score the exact original action. Only the teacher sees hindsight feedback.</p></div>
+            </div>
+          </div>
+
+          <div id="method-formal" class="method-panel">
+            <div class="math-panel">
+              <h3>Exact objective</h3>
+              <div class="equation-grid">
+                <div class="equation"><span class="equation-label">Original action</span>
+                  <math display="block"><msub><mi>a</mi><mi>t</mi></msub><mo>∼</mo><msub><mi>π</mi><mi>θ</mi></msub><mo>(</mo><mo>·</mo><mo>|</mo><msub><mi>x</mi><mi>t</mi></msub><mo>)</mo></math>
+                </div>
+                <div class="equation"><span class="equation-label">Environment outcome</span>
+                  <math display="block"><msub><mi>o</mi><mrow><mi>t</mi><mo>+</mo><mn>1</mn></mrow></msub><mo>=</mo><mi>𝓔</mi><mo>(</mo><msub><mi>x</mi><mi>t</mi></msub><mo>,</mo><msub><mi>a</mi><mi>t</mi></msub><mo>)</mo></math>
+                </div>
+                <div class="equation"><span class="equation-label">Action-local feedback</span>
+                  <math display="block"><msub><mi>f</mi><mi>t</mi></msub><mo>=</mo><mi>Pack</mi><mo>(</mo><msub><mi>o</mi><mrow><mi>t</mi><mo>+</mo><mn>1</mn></mrow></msub><mo>,</mo><msub><mi>v</mi><mi>t</mi></msub><mo>,</mo><msub><mi>d</mi><mi>t</mi></msub><mo>)</mo></math>
+                </div>
+                <div class="equation"><span class="equation-label">Selected actions</span>
+                  <math display="block"><mi>𝒮</mi><mo>(</mo><mi>τ</mi><mo>)</mo><mo>=</mo><mi>TopM</mi><mo>{</mo><msub><mi>c</mi><mi>t</mi></msub><mo>}</mo></math>
+                </div>
+                <div class="equation"><span class="equation-label">Student distribution</span>
+                  <math display="block"><msub><mi>p</mi><mrow><mi>t</mi><mo>,</mo><mi>k</mi></mrow></msub><mo>(</mo><mi>z</mi><mo>)</mo><mo>=</mo><msub><mi>π</mi><mi>θ</mi></msub><mo>(</mo><mi>z</mi><mo>|</mo><msub><mi>x</mi><mi>t</mi></msub><mo>,</mo><msub><mi>a</mi><mrow><mi>t</mi><mo>,</mo><mo>&lt;</mo><mi>k</mi></mrow></msub><mo>)</mo></math>
+                </div>
+                <div class="equation"><span class="equation-label">Privileged self-teacher</span>
+                  <math display="block"><msub><mi>q</mi><mrow><mi>t</mi><mo>,</mo><mi>k</mi></mrow></msub><mo>(</mo><mi>z</mi><mo>)</mo><mo>=</mo><msub><mi>π</mi><mover><mi>θ</mi><mo>¯</mo></mover></msub><mo>(</mo><mi>z</mi><mo>|</mo><msub><mi>x</mi><mi>t</mi></msub><mo>,</mo><msub><mi>f</mi><mi>t</mi></msub><mo>,</mo><msub><mi>a</mi><mrow><mi>t</mi><mo>,</mo><mo>&lt;</mo><mi>k</mi></mrow></msub><mo>)</mo></math>
+                </div>
+              </div>
+              <div class="objective">
+                <span class="equation-label">Recommended joint objective</span>
+                <math display="block">
+                  <mi>ℒ</mi><mo>=</mo><msub><mi>ℒ</mi><mi>GRPO</mi></msub><mo>+</mo><mi>λ</mi>
+                  <munder><mo>∑</mo><mrow><mi>t</mi><mo>∈</mo><mi>𝒮</mi><mo>(</mo><mi>τ</mi><mo>)</mo></mrow></munder>
+                  <munder><mo>∑</mo><mi>k</mi></munder>
+                  <msub><mi>w</mi><mrow><mi>t</mi><mo>,</mo><mi>k</mi></mrow></msub>
+                  <msub><mi>D</mi><mrow><mi>α</mi><mo>−</mo><mi>JS</mi></mrow></msub>
+                  <mo>(</mo><msub><mi>p</mi><mrow><mi>t</mi><mo>,</mo><mi>k</mi></mrow></msub><mo>∥</mo><mi>stopgrad</mi><mo>(</mo><msub><mi>q</mi><mrow><mi>t</mi><mo>,</mo><mi>k</mi></mrow></msub><mo>)</mo><mo>)</mo>
+                </math>
+              </div>
+            </div>
+          </div>
+
+          <div id="method-typed" class="method-panel">
+            <div class="figure">
+              <img src="assets/typed-credit-routing.svg" alt="Typed feedback routed to function-call token spans" />
+              <div class="figure-caption"><strong>Figure 2.</strong> The paper-level contribution goes beyond selecting turns. It decomposes both the function call and the feedback into typed channels, then routes each channel to the token span it can actually supervise.</div>
+            </div>
+          </div>
+
+          <div class="feedback-demo">
+            <div class="feedback-buttons" aria-label="Feedback channel selector">
+              <button class="feedback-button active" data-feedback="schema">Schema error</button>
+              <button class="feedback-button" data-feedback="execution">Execution error</button>
+              <button class="feedback-button" data-feedback="state">Wrong state change</button>
+              <button class="feedback-button" data-feedback="visual">Visual defect</button>
+              <button class="feedback-button" data-feedback="efficiency">Redundant call</button>
+            </div>
+            <div class="token-view">
+              <div class="token-line">
+                <span class="token-group" data-token-group="reason">reasoning / decision</span>
+                <span class="token-group" data-token-group="tool">tool_name: update_project</span>
+                <span class="token-group" data-token-group="args">arguments: { nodeId, paddingTop, ... }</span>
+              </div>
+              <div id="feedback-description" class="feedback-copy"></div>
+            </div>
+          </div>
+
+          <div class="callout success">
+            <strong>What is new.</strong> Standard SDPO supplies rich feedback to a teacher. Call-SDPO defines the causal unit as a typed function-call action, selects only informative actions, and routes heterogeneous feedback to the relevant action/token spans. The deployed model remains unchanged.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="examples">
+      <div class="container section-grid">
+        <div class="section-label">Examples</div>
+        <div>
+          <h2>How the update works in concrete trajectories</h2>
+          <p class="lede">The teacher never substitutes a later response for the original call. It re-scores the original call under evidence that became available after execution.</p>
+
+          <div class="tab-buttons">
+            <button class="tab-button active" data-example="framer">Framer web design</button>
+            <button class="tab-button" data-example="computer">Computer use</button>
+          </div>
+
+          <div id="example-framer" class="tab-panel active">
+            <div class="example-grid">
+              <div class="card">
+                <div class="kicker red">Original selected action</div>
+                <h3>Executable, but visually weak</h3>
+                <div class="code-block">update_project({
+  "nodeId": "hero",
+  "paddingTop": 8,
+  "paddingBottom": 8
+})
+
+Tool result:
+  ok = true
+  verifier_ok = true</div>
+                <p>The mutation succeeds, so a binary verifier alone gives no useful correction.</p>
+              </div>
+              <div class="card">
+                <div class="kicker green">Action-local privileged feedback</div>
+                <h3>Screenshot-grounded diagnosis</h3>
+                <div class="code-block">assistant_turn = 3
+criterion = "visual_design"
+guidance = "Increase vertical hero spacing while preserving copy."
+evidence = "Final screenshot remains cramped."
+confidence = 0.93</div>
+                <p>The teacher re-scores the numeric and style argument tokens of the same original call.</p>
+              </div>
+            </div>
+            <div class="shift-row">
+              <div class="shift-box"><b>Student</b><br/><span class="mono">p(paddingTop = 8 | xₜ) = 0.41</span></div>
+              <div class="shift-arrow">→</div>
+              <div class="shift-box"><b>Teacher with feedback</b><br/><span class="mono">q(paddingTop = 8 | xₜ,fₜ) = 0.05</span><br/><span class="mono">q(48 | xₜ,fₜ) ↑</span></div>
+            </div>
+          </div>
+
+          <div id="example-computer" class="tab-panel">
+            <div class="example-grid">
+              <div class="card">
+                <div class="kicker red">Original selected action</div>
+                <h3>Wrong click in Save dialog</h3>
+                <div class="code-block">computer.click({
+  "x": 741,
+  "y": 618
+})
+
+Observed state:
+  dialog_open = false
+  file_exists = false</div>
+                <p>The coordinates hit Cancel. The local state transition immediately reveals that the intended sub-goal was not achieved.</p>
+              </div>
+              <div class="card">
+                <div class="kicker green">Privileged feedback</div>
+                <h3>Typed recovery evidence</h3>
+                <div class="code-block">tool outcome:
+  file was not saved
+
+terminal verifier:
+  Q2-report.pdf does not exist
+
+action diagnosis:
+  type filename first, then click Save</div>
+                <p>The teacher can suppress the Cancel coordinates and increase probability on the appropriate typing and Save actions.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="difference">
+      <div class="container section-grid">
+        <div class="section-label">Differentiation</div>
+        <div>
+          <h2>How this differs from standard and recent approaches</h2>
+          <table class="comparison">
+            <thead><tr><th>Approach</th><th>Feedback unit</th><th>Response being trained</th><th>Main limitation for our task</th></tr></thead>
+            <tbody>
+              <tr><td><b>GRPO / outcome RL</b></td><td>Trajectory-level scalar</td><td>All sampled tokens through policy gradient</td><td>Weak local credit across many heterogeneous tool calls.</td></tr>
+              <tr><td><b>Standard SDPO</b></td><td>Rich feedback on one completion</td><td>Same sampled completion</td><td>Does not define how to align feedback across a long function-call trajectory.</td></tr>
+              <tr><td><b>Current Contour retry</b></td><td>Episode critique conditions a fresh retry</td><td>Feedback-conditioned retry actions</td><td>Two environment trajectories; not original-state supervision.</td></tr>
+              <tr><td><b>HERO / HINT-SD</b></td><td>Turn-local diagnosis or selected action spans</td><td>Original selected actions</td><td>Strong closest baselines; do not exploit typed tool schema, argument spans, and multimodal function effects as the core formulation.</td></tr>
+              <tr><td><b>Visual-SDPO</b></td><td>Rendered defect mapped to code statements</td><td>Original generated code</td><td>Static artifact generation rather than sequential stateful tool use.</td></tr>
+              <tr class="ours"><td><b>Call-SDPO</b></td><td>Typed immediate + delayed feedback aligned to selected calls</td><td>Exact original on-policy action tokens</td><td>Still limited by severe prefix/state failure; requires corrected-branch baseline.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="evidence">
+      <div class="container section-grid">
+        <div class="section-label">Why it may work</div>
+        <div>
+          <h2>There is no unconditional proof—there are strong empirical priors</h2>
+          <p class="lede">The method is mathematically valid because it optimizes a well-defined divergence between student and detached teacher distributions over aligned original tokens. Whether it improves behavior depends on the teacher becoming more accurate when it sees the action’s consequences.</p>
+
+          <div class="grid-3" style="margin-top:22px">
+            <div class="card evidence-card"><div class="kicker blue">Base mechanism</div><h3>Rich feedback can create dense credit</h3><span class="evidence-number">SDPO</span><p>The original SDPO paper shows that feedback-conditioned self-teacher logits can outperform scalar-reward RL on code, tool use, and reasoning.</p><div class="reference-line">Hübotter et al., 2026</div></div>
+            <div class="card evidence-card"><div class="kicker green">Selection signal</div><h3>Targeting matters</h3><span class="evidence-number">+18.8%</span><p>HINT-SD reports gains over dense per-turn feedback while reducing training-step time by 2.26× through failure-relevant action selection.</p><div class="reference-line">Yeo et al., 2026</div></div>
+            <div class="card evidence-card"><div class="kicker purple">Local alignment</div><h3>Observation diagnosis helps</h3><span class="evidence-number">HERO</span><p>HERO reports that naive multi-turn self-distillation can degrade performance and improves it by converting observations into compact turn-level diagnoses.</p><div class="reference-line">Liu et al., 2026</div></div>
+            <div class="card evidence-card"><div class="kicker amber">Causal unit</div><h3>Agent steps should not be a monolithic string</h3><span class="evidence-number">Step</span><p>StepOPSD uses action-centered step segments and finds benefits on tasks where trajectory reward is poorly aligned with the decisive local action.</p><div class="reference-line">Zhang et al., 2026</div></div>
+            <div class="card evidence-card"><div class="kicker blue">Visual signal</div><h3>Localized visual credit works</h3><span class="evidence-number">≥2.4</span><p>Visual-SDPO beats GRPO by at least 2.4 points and shows that rendered defects become more useful when mapped back to responsible code.</p><div class="reference-line">Dong, 2026</div></div>
+            <div class="card evidence-card"><div class="kicker red">Known boundary</div><h3>Local rescoring cannot fix every prefix</h3><span class="evidence-number">TRD</span><p>Trajectory-Refined Distillation identifies prefix failure and motivates executing corrected branches when an early error changes all downstream states.</p><div class="reference-line">Jiang et al., 2026</div></div>
+          </div>
+
+          <div class="callout warning">
+            <strong>What would falsify the method.</strong> If action-local feedback does not concentrate teacher–student divergence on manually identified bad calls, or if the model matches feedback tokens without improving held-out agent behavior, the central hypothesis is wrong. That is why the first experiment is an offline teacher-signal study—not a giant training run.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="implementation">
+      <div class="container section-grid">
+        <div class="section-label">Implementation</div>
+        <div>
+          <h2>Mapped directly onto the current Contour stack</h2>
+          <p class="lede">The prototype reuses the existing live Framer environment, screenshot judge, token-exact rollout records, Megatron paired dataset, and top-k generalized-JSD loss.</p>
+
+          <div class="repo-map">
+            <div class="repo-file"><span class="badge baseline">existing baseline</span><code>posttraining/megatron_sdpo/live_rollouts.py</code><p>Current unconditioned attempt → judge → feedback-conditioned retry → second judge pipeline.</p></div>
+            <div class="repo-file"><span class="badge implemented">implemented</span><code>posttraining/megatron_sdpo/action_aligned_live_rollouts.py</code><p>One-rollout collector, action selection, action-local feedback packets, and same-action pair construction.</p></div>
+            <div class="repo-file"><span class="badge implemented">implemented</span><code>posttraining/megatron_sdpo/action_aligned_judge.py</code><p>Adds sparse <code>critical_actions</code> to the existing single screenshot-aware VLM judgment.</p></div>
+            <div class="repo-file"><span class="badge implemented">implemented</span><code>posttraining/megatron_sdpo/train_action_aligned.sh</code><p>Cluster wrapper that installs the collector in Megatron worker processes while reusing the production launch stack.</p></div>
+            <div class="repo-file"><span class="badge implemented">reused</span><code>posttraining/megatron_sdpo/forward_step.py</code><p>Existing response-only top-k generalized-JSD loss, detached teacher logits, and pipeline-safe pairing.</p></div>
+            <div class="repo-file"><span class="badge proposed">paper extension</span><code>loss_weight.npy / token_span_mask</code><p>Add per-token weights for reasoning, tool-name, and argument spans; route feedback channels to the relevant spans.</p></div>
+          </div>
+
+          <div class="grid-2" style="margin-top:18px">
+            <div class="card">
+              <div class="kicker green">Prototype status</div>
+              <h3>Draft PR is open</h3>
+              <p>The branch <code>adam/action-aligned-sdpo</code> contains the retry-free collector, judge extension, production-aligned config, cluster launch wiring, documentation, and pure helper tests.</p>
+              <p><a href="https://github.com/Abecid/contour/pull/1">Open draft PR #1</a></p>
+            </div>
+            <div class="card">
+              <div class="kicker amber">Not yet proven</div>
+              <h3>Cluster gate still required</h3>
+              <p>The branch has not yet completed a Kimi K2.7 multi-node Baseten training run. The first run must inspect exact student/teacher prompts and response-token identity before any scale-up.</p>
+            </div>
+          </div>
+
+          <div class="callout">
+            <strong>Multimodal limitation in V1.</strong> Screenshots are currently consumed by the external VLM judge, which converts visual evidence into text diagnoses. Direct image-conditioned teacher logits would require a multimodal Megatron teacher data path and is a separate extension—not something this prototype claims to implement.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="experiments">
+      <div class="container section-grid">
+        <div class="section-label">Experiment design</div>
+        <div>
+          <h2>A staged experiment that measures both quality and cost</h2>
+          <p class="lede">The paper only works if the deployed agent improves—not merely if the training loss looks cleaner.</p>
+
+          <div class="figure">
+            <img src="assets/experiment-plan.svg" alt="Four-stage Call-SDPO experiment plan" />
+            <div class="figure-caption"><strong>Figure 3.</strong> The experiment plan begins with cheap falsification tests and only reaches cross-domain transfer after the teacher signal and cluster implementation are validated.</div>
+          </div>
+
+          <div class="experiment-tabs">
+            <div class="phase-button-row">
+              <button class="phase-button active" data-phase="offline"><b>Phase 0</b><span>Offline signal audit</span></button>
+              <button class="phase-button" data-phase="gate"><b>Phase 1</b><span>One-step cluster gate</span></button>
+              <button class="phase-button" data-phase="framer"><b>Phase 2</b><span>Framer ablation</span></button>
+              <button class="phase-button" data-phase="transfer"><b>Phase 3</b><span>Computer-use transfer</span></button>
+            </div>
+
+            <div id="phase-offline" class="phase-panel active card">
+              <h3>Offline teacher-signal study</h3>
+              <p>Sample 200–500 stored trajectories. Manually label critical actions and error type. For the exact same original action, compare teacher distributions under:</p>
+              <ol>
+                <li>terminal episode feedback on every turn;</li>
+                <li>request-local feedback;</li>
+                <li>immediate tool result only;</li>
+                <li>action-local visual diagnosis only;</li>
+                <li>combined Call-SDPO packet.</li>
+              </ol>
+              <p><strong>Primary diagnostic:</strong> does the largest teacher–student divergence occur on the manually identified bad action and relevant token span?</p>
+            </div>
+
+            <div id="phase-gate" class="phase-panel card">
+              <h3>One-prompt correctness gate</h3>
+              <ul>
+                <li>One live Framer rollout, at most four selected actions, one optimizer step.</li>
+                <li>Decode and compare exact student/teacher prompts.</li>
+                <li>Verify response tokens are byte-identical.</li>
+                <li>Verify feedback appears before the correct generation header.</li>
+                <li>Verify no later user request leaks into earlier action packets.</li>
+                <li>Require finite logits, loss, and gradients.</li>
+              </ul>
+            </div>
+
+            <div id="phase-framer" class="phase-panel card">
+              <h3>Controlled Framer training</h3>
+              <p><strong>Pilot data:</strong> the current production-aligned 200-prompt train set—100 edit and 100 blank/build tasks—with the held-out 100-prompt benchmark containing 50 edit and 50 blank/build tasks.</p>
+              <p><strong>Baselines:</strong></p>
+              <ol>
+                <li>GRPO only;</li>
+                <li>current feedback-conditioned retry distillation;</li>
+                <li>dense same-action SDPO with global episode feedback;</li>
+                <li>deterministic tool-result-only Call-SDPO;</li>
+                <li>Call-SDPO with action-local visual diagnoses;</li>
+                <li>Call-SDPO + GRPO.</li>
+              </ol>
+              <p>Use identical base checkpoint, LoRA targets, sampling settings, train prompts, held-out prompts, and checkpoint schedule. Run three seeds for the final comparison after a one-seed pilot.</p>
+            </div>
+
+            <div id="phase-transfer" class="phase-panel card">
+              <h3>Multimodal function-calling transfer</h3>
+              <p>Adapt the same abstract objective to a resettable subset of <strong>OSWorld-MCP</strong>, where agents combine GUI interaction with explicit tool invocation. Replace Framer-specific feedback adapters with:</p>
+              <ul>
+                <li>GUI action and screen-state transition;</li>
+                <li>MCP tool result and argument validation;</li>
+                <li>task verifier and sub-goal progress;</li>
+                <li>screenshot-grounded critical-action diagnosis.</li>
+              </ul>
+              <p>The method counts as general if the objective transfers while only the feedback adapter changes.</p>
+            </div>
+          </div>
+
+          <h3 style="margin-top:30px">Evaluation metrics</h3>
+          <div class="metric-grid">
+            <div class="metric-card"><b>Final task quality</b><span>Task completion, visual design, responsive robustness, candidate success, human pairwise preference.</span></div>
+            <div class="metric-card"><b>Function-call behavior</b><span>Invalid calls, failed mutations, successful update/review rate, time to first mutation, redundant reads, total turns.</span></div>
+            <div class="metric-card"><b>Credit alignment</b><span>Critical-action precision@M, teacher divergence concentration, correlation with verifier and human labels.</span></div>
+            <div class="metric-card"><b>Training efficiency</b><span>Environment attempts, VLM judge calls, teacher input tokens, GPU-hours, rollout wall time, time to matched held-out score.</span></div>
+            <div class="metric-card"><b>Stability</b><span>Gradient norms, teacher–student agreement, entropy, truncation/drop rates, run-to-run variance.</span></div>
+            <div class="metric-card"><b>Generalization</b><span>Held-out fixtures, novel edit types, longer horizons, two-request episodes, OSWorld-MCP transfer.</span></div>
+          </div>
+
+          <h3 style="margin-top:30px">Ablations that identify the actual source of gain</h3>
+          <table class="comparison">
+            <thead><tr><th>Ablation</th><th>Question answered</th></tr></thead>
+            <tbody>
+              <tr><td>Tool outcome only vs VLM diagnosis only vs combined</td><td>Is deterministic environment feedback enough, or does visual hindsight add value?</td></tr>
+              <tr><td>All turns vs top-4 selected turns</td><td>Does sparse action selection improve quality and efficiency?</td></tr>
+              <tr><td>Whole-action loss vs typed token-span weights</td><td>Does routing schema/visual/efficiency feedback to relevant spans reduce policy drift?</td></tr>
+              <tr><td>Same-action Call-SDPO vs current retry</td><td>When is local correction better than state-consistent trajectory refinement?</td></tr>
+              <tr><td>Call-SDPO alone vs Call-SDPO + GRPO</td><td>Does the global outcome objective anchor local self-distillation?</td></tr>
+              <tr><td>One request vs two requests</td><td>Does request-local feedback prevent future-request leakage?</td></tr>
+            </tbody>
+          </table>
+
+          <div class="target-grid">
+            <div class="target"><strong>≥70%</strong><span>critical-action precision@4 on a manually labeled subset</span></div>
+            <div class="target"><strong>+3–5</strong><span>absolute held-out quality points at matched total compute</span></div>
+            <div class="target"><strong>≤60%</strong><span>environment + judge cost to match the current retry baseline</span></div>
+          </div>
+          <p class="small muted" style="margin-top:10px">These are go/no-go targets, not claimed results.</p>
+
+          <div class="card" style="margin-top:22px">
+            <div class="kicker blue">Interactive cost intuition</div>
+            <div class="grid-2">
+              <label>Action turns in trajectory<br/><input id="cost-turns" type="range" min="2" max="20" value="8" style="width:100%" /></label>
+              <label>Selected actions<br/><input id="cost-pairs" type="range" min="1" max="8" value="4" style="width:100%" /></label>
+            </div>
+            <p id="cost-label" style="font-weight:760;margin-top:15px"></p>
+            <p id="cost-output" class="muted"></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="risks">
+      <div class="container section-grid">
+        <div class="section-label">Risks and boundaries</div>
+        <div>
+          <h2>Where the method can fail</h2>
+          <div class="grid-2">
+            <div class="card"><div class="kicker red">Prefix failure</div><h3>An early mistake changes every later state</h3><p>Same-action rescoring cannot reconstruct the downstream trajectory that would have occurred after a corrected early action. The current retry method is the necessary state-consistent baseline.</p></div>
+            <div class="card"><div class="kicker red">Judge attribution noise</div><h3>Final screenshots do not prove causality</h3><p>Intermediate screenshots after mutating calls, structured project diffs, and confidence thresholds may be required for reliable delayed visual credit.</p></div>
+            <div class="card"><div class="kicker amber">Teacher overreach</div><h3>Feedback can perturb unrelated tokens</h3><p>Typed span weighting and a global GRPO anchor are intended to reduce drift, but must be validated empirically.</p></div>
+            <div class="card"><div class="kicker amber">Modality gap</div><h3>V1 turns images into text diagnoses</h3><p>This is cheaper and compatible with the current trainer, but direct image-conditioned teacher logits may eventually be stronger.</p></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="alternatives">
+      <div class="container section-grid">
+        <div class="section-label">Alternative directions</div>
+        <div>
+          <h2>Other attack vectors worth keeping separate</h2>
+          <p class="lede">These are alternatives or baselines—not extra modules to bolt onto the first paper.</p>
+          <div class="alt-grid">
+            <div class="alt-card"><div class="kicker purple">Highest quality ceiling</div><h3>State-consistent corrected branch</h3><p>Correct an early action, execute it, and continue from the corrected state. Strongest response to prefix failure, but the most expensive and closest to trajectory-refinement work.</p><div class="score-row"><span class="score-chip">upside 9/10</span><span class="score-chip">simplicity 3/10</span></div></div>
+            <div class="alt-card"><div class="kicker blue">Direct multimodal</div><h3>Image-conditioned self-teacher</h3><p>Pass screenshots directly into the teacher model instead of compressing them into text diagnoses. High relevance, but requires a multimodal Megatron training path.</p><div class="score-row"><span class="score-chip">upside 8/10</span><span class="score-chip">risk 9/10</span></div></div>
+            <div class="alt-card"><div class="kicker green">Pure efficiency</div><h3>Multimodal cache + asynchronous training</h3><p>Reuse vision embeddings and teacher prefixes; overlap tool I/O, judging, rollout, and learner updates. Best as a systems paper if it delivers a clear ≥2× wall-clock gain.</p><div class="score-row"><span class="score-chip">engineering value 8/10</span><span class="score-chip">novelty 4/10</span></div></div>
+            <div class="alt-card"><div class="kicker amber">Crowded method space</div><h3>Targeted full-trajectory hindsight</h3><p>Select failure-relevant historical actions and distill only those. Strong baseline, but HINT-SD already makes this the central contribution.</p><div class="score-row"><span class="score-chip">fit 8/10</span><span class="score-chip">novelty 3/10</span></div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="recommendation">
+      <div class="container section-grid">
+        <div class="section-label">Recommendation</div>
+        <div>
+          <h2>Run Call-SDPO as the first serious experiment</h2>
+          <p class="lede">It is the cleanest intersection of your actual task structure, the current codebase, and the direction of recent self-distillation research.</p>
+          <div class="thesis">
+            <strong>Recommended paper thesis.</strong><br/>
+            Multimodal function-calling agents receive heterogeneous feedback at different causal levels—schema, execution, state transition, visual outcome, and efficiency. Call-SDPO aligns each feedback channel to the function-call action and token span it supervises, producing dense same-action credit from one on-policy trajectory with no inference-time overhead.
+          </div>
+          <div class="grid-3" style="margin-top:20px">
+            <div class="card flat"><div class="kicker green">Why now</div><h3>Prototype exists</h3><p>The retry-free same-action branch and Baseten wiring are already implemented as a draft PR.</p></div>
+            <div class="card flat"><div class="kicker blue">Why this task</div><h3>Feedback is unusually structured</h3><p>Framer exposes function schema, tool results, verifier metadata, rendered screenshots, and a resettable environment.</p></div>
+            <div class="card flat"><div class="kicker purple">Why publishable</div><h3>Clear generalization axis</h3><p>The same objective can transfer to GUI/tool benchmarks by replacing the feedback adapter rather than the training algorithm.</p></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="references">
+      <div class="container section-grid">
+        <div class="section-label">Core references</div>
+        <div>
+          <h2>Only the work that directly shaped the proposal</h2>
+          <div class="references">
+            <div class="reference"><b><a href="https://arxiv.org/abs/2601.20802">Reinforcement Learning via Self-Distillation</a></b><p>Introduces SDPO: feedback-conditioned self-teacher logits as dense credit from rich environment feedback.</p></div>
+            <div class="reference"><b><a href="https://arxiv.org/abs/2606.11559">HERO: Hindsight-Enhanced Reflection from Environment Observations</a></b><p>Shows naive multi-turn extension can degrade performance and motivates locally aligned observation diagnoses.</p></div>
+            <div class="reference"><b><a href="https://arxiv.org/abs/2605.17873">HINT-SD: Targeted Hindsight Self-Distillation</a></b><p>Evidence that selecting failure-relevant actions improves both performance and training efficiency.</p></div>
+            <div class="reference"><b><a href="https://arxiv.org/abs/2605.27140">StepOPSD: Step-Aware Online Preference Distillation</a></b><p>Treats the action-centered step as the unit of credit rather than the trajectory as one monolithic string.</p></div>
+            <div class="reference"><b><a href="https://arxiv.org/abs/2606.10334">Visual-SDPO</a></b><p>Shows rendered visual feedback becomes more useful when mapped back to responsible code and paired with a sequence-level GRPO objective.</p></div>
+            <div class="reference"><b><a href="https://arxiv.org/abs/2606.08432">Trajectory-Refined Distillation</a></b><p>Defines prefix failure and provides the strongest alternative when local same-action rescoring is structurally insufficient.</p></div>
+            <div class="reference"><b><a href="https://arxiv.org/abs/2510.24563">OSWorld-MCP</a></b><p>Natural transfer benchmark for multimodal computer-use agents that combine GUI actions with explicit tool invocation.</p></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div><strong>Call-SDPO research proposal</strong><br/>Prepared for the Contour / Framer multimodal agent post-training project.</div>
+      <div>Proposal status: method prototype implemented; production training results not yet claimed.</div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
